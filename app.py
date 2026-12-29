@@ -122,11 +122,11 @@ PORTFOLIO_GRID = {
             # 0941.HK = China Mobile, 0883.HK = CNOOC. No duplicate rows.
             # ISDE.L = iShares MSCI EM Islamic UCITS (USD-quoted, LSE);
             # HIJP.L = HSBC MSCI Japan Islamic Screened UCITS (USD-quoted, LSE);
-            # KAP.IL = Kazakhstan gold miner GDR (LSE line also exists: KAP.L).
+            # KAP.IL = Kazatomprom (uranium producer) GDR (LSE line also exists: KAP.L).
             "tickers": ["VALE", "TLK", "BABAF", "0941.HK", "CSUAY", "0883.HK", "YPF",
                         "INDO", "ISDE.L", "HIJP.L", "KAP.IL"],
             "benchmark": "EEM",
-            "benchmark_overrides": {"HIJP.L": "EWJ", "KAP.IL": "GDX", "YPF": "XLE"}},
+            "benchmark_overrides": {"HIJP.L": "EWJ", "KAP.IL": "URA", "YPF": "XLE"}},
     },
     "Biz & Futuristic Overlay (5%)": {
         "Health, Biotech & Longevity (100%)": {
