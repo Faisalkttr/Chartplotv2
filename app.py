@@ -649,11 +649,11 @@ def plot_intelligence_charts(df_indexed: pd.DataFrame, df_ratios: pd.DataFrame, 
                                      name=f"{col} (Indexed)", line=dict(color=palette[idx % len(palette)], width=1.5)), row=1, col=1)
     for idx, col in enumerate(df_ratios.columns):
         color = palette[idx % len(palette)]
-        series = df_ratios[col]
+        series = df_ratios[col].dropna()  # shared trading dates only, else the 50D MA breaks
         ma50 = series.rolling(50).mean()
-        fig.add_trace(go.Scatter(x=df_ratios.index, y=series, mode='lines', name=f"{col} Ratio Line",
+        fig.add_trace(go.Scatter(x=series.index, y=series, mode='lines', name=f"{col} Ratio Line",
                                  line=dict(color=color, width=2)), row=2, col=1)
-        fig.add_trace(go.Scatter(x=df_ratios.index, y=ma50, mode='lines', name=f"{col} 50D MA Filter",
+        fig.add_trace(go.Scatter(x=series.index, y=ma50, mode='lines', name=f"{col} 50D MA Filter",
                                  line=dict(color=color, width=1, dash="dot"), showlegend=False), row=2, col=1)
     fig.update_layout(template="plotly_white", height=650, hovermode="x unified", margin=dict(l=10, r=10, t=40, b=10))
     fig.update_yaxes(title_text="Base 100 Scale", row=1, col=1)
@@ -759,6 +759,10 @@ def render_results(price_df, working_list, failed_list, configured_tickers, benc
     mode = "longterm" if lt_mode else "trading"
     group_frames = []
     for bm, members in groups.items():
+        if bm not in price_df.columns:
+            st.error(f"🚨 Benchmark `{bm}` failed to load, so these tickers are not scored: "
+                     f"`{', '.join(members)}`. Run again to retry.")
+            continue
         recs = generate_automated_scoring(price_df, members, bm, mode=mode, data_quality=data_quality)
         if recs:
             gdf = pd.DataFrame(recs)
@@ -809,7 +813,10 @@ def render_results(price_df, working_list, failed_list, configured_tickers, benc
         if ticker in price_df.columns and bm in price_df.columns and ticker != bm:
             ratios_df[f"{ticker}/{bm}"] = price_df[ticker] / price_df[bm]
     indexed_cols = [c for c in working_list if c in price_df.columns]
-    indexed_df = (price_df[indexed_cols] / price_df[indexed_cols].iloc[0]) * 100
+    # Carry prices over market holidays, and rebase each line on its own first
+    # price so one missing opening date can't blank the whole series.
+    plot_prices = price_df[indexed_cols].ffill()
+    indexed_df = plot_prices / plot_prices.bfill().iloc[0] * 100
     st.plotly_chart(plot_intelligence_charts(indexed_df, ratios_df, benchmark_ticker), use_container_width=True)
 
 
