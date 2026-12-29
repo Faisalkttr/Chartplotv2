@@ -270,16 +270,19 @@ def generate_automated_scoring(df: pd.DataFrame, target_tickers: List[str], base
     records = []
     if df.empty or base_ticker not in df.columns:
         return records
-    base_prices = df[base_ticker]
-    base_returns = base_prices.ffill().bfill().pct_change().fillna(0.0)
     dq = data_quality or {}
-    base_real = dq.get(base_ticker, {}).get("real_count", len(base_prices))
+    base_real = dq.get(base_ticker, {}).get("real_count", int(df[base_ticker].notna().sum()))
     base_ccy = infer_currency(base_ticker)
     raw: Dict[str, Dict[str, Any]] = {}
     for ticker in target_tickers:
         if ticker not in df.columns or ticker == base_ticker:
             continue
-        t_price = df[ticker].ffill().bfill()
+        # Use only dates on which BOTH legs have a price. The combined frame has
+        # NaN where one market was closed (e.g. BTC-USD trades weekends, equities
+        # don't); filling those would add flat days and shrink every window.
+        pair = df[[ticker, base_ticker]].dropna()
+        t_price, base_prices = pair[ticker], pair[base_ticker]
+        base_returns = base_prices.pct_change().fillna(0.0)
         t_returns = t_price.pct_change().fillna(0.0)
         clean_ratio = (t_price / base_prices).replace([np.inf, -np.inf], np.nan).dropna()
         clean_ratio = clean_ratio[clean_ratio > 0]
@@ -288,7 +291,7 @@ def generate_automated_scoring(df: pd.DataFrame, target_tickers: List[str], base
         # Real (non-padded) history available for THIS pair — the binding
         # constraint is whichever leg (asset or benchmark) has less genuine data.
         t_real = dq.get(ticker, {}).get("real_count", len(t_price))
-        eff_real = min(t_real, base_real)
+        eff_real = min(t_real, base_real, len(pair))
         fill_ratio = float(dq.get(ticker, {}).get("fill_ratio", 0.0))
         fx_mismatch = infer_currency(ticker) != base_ccy
         ratio_window = clean_ratio.tail(63)
@@ -358,7 +361,7 @@ def generate_automated_scoring(df: pd.DataFrame, target_tickers: List[str], base
         # capture ratios (convexity) and crisis alpha (behaviour in stress).
         # Gated on EFFECTIVE (real, non-padded) history, not on post-fill row
         # count, so recently-listed tickers can't pass on synthetic flat data. ---
-        slope_252d, rel_12_1 = None, None
+        slope_252d, rel_12_1, ir_252d = None, None, None
         has_252_real = eff_real >= 253
         if len(clean_ratio) >= 253 and has_252_real:
             lw = np.log(clean_ratio.tail(252).values).reshape(-1, 1)
@@ -390,6 +393,9 @@ def generate_automated_scoring(df: pd.DataFrame, target_tickers: List[str], base
                 up_cap_lt = _clip(lt_returns[up_lt].mean() / lt_base_returns[up_lt].mean())
             if dn_lt.sum() > 20 and lt_base_returns[dn_lt].mean() != 0:
                 down_cap_lt = _clip(lt_returns[dn_lt].mean() / lt_base_returns[dn_lt].mean())
+            lt_diff = lt_returns - lt_base_returns
+            lt_te = float(lt_diff.std() * np.sqrt(252))
+            ir_252d = float(lt_diff.mean() * 252) / lt_te if lt_te > 0 else 0.0
             worst_lt = lt_base_returns.nsmallest(20)
             crisis_alpha_lt = float(lt_returns.loc[worst_lt.index].mean() - worst_lt.mean())
         raw[ticker] = dict(
@@ -399,7 +405,7 @@ def generate_automated_scoring(df: pd.DataFrame, target_tickers: List[str], base
             dd_efficiency=dd_efficiency, long_slope=long_slope, regime=regime,
             slope_252d=slope_252d, rel_12_1=rel_12_1, up_cap=up_cap, down_cap=down_cap,
             crisis_alpha=crisis_alpha, up_cap_lt=up_cap_lt, down_cap_lt=down_cap_lt,
-            crisis_alpha_lt=crisis_alpha_lt, fill_ratio=fill_ratio, real_days=t_real,
+            crisis_alpha_lt=crisis_alpha_lt, ir_252d=ir_252d, fill_ratio=fill_ratio, real_days=t_real,
             fx_mismatch=fx_mismatch)
     if not raw:
         return records
@@ -434,7 +440,7 @@ def generate_automated_scoring(df: pd.DataFrame, target_tickers: List[str], base
 
     comps = ["slope_252d", "rel_12_1", "ir_252d", "inv_downcap_lt", "crisis_alpha_lt", "inv_dd"]
     src = {t: {"slope_252d": m["slope_252d"], "rel_12_1": m["rel_12_1"],
-               "ir_252d": m["rel_12_1"],  # rel_12_1 already IS a 252D-horizon relative-strength figure
+               "ir_252d": m["ir_252d"],
                "inv_downcap_lt": None if m["down_cap_lt"] is None else 1.0 - m["down_cap_lt"],
                "crisis_alpha_lt": m["crisis_alpha_lt"], "inv_dd": -abs(m["max_dd"])} for t, m in raw.items()}
     if lt_score_is_relative:
@@ -443,7 +449,7 @@ def generate_automated_scoring(df: pd.DataFrame, target_tickers: List[str], base
     else:
         # Fixed bounds chosen from typical ranges for each metric so a lone
         # ticker still gets a real, if rougher, absolute long-term read.
-        bounds = {"slope_252d": (-0.003, 0.003), "rel_12_1": (-0.30, 0.30), "ir_252d": (-0.30, 0.30),
+        bounds = {"slope_252d": (-0.003, 0.003), "rel_12_1": (-0.30, 0.30), "ir_252d": (-1.5, 1.5),
                   "inv_downcap_lt": (0.0, 2.0), "crisis_alpha_lt": (-0.03, 0.03), "inv_dd": (-0.60, 0.0)}
         lt_score = {t: float(np.mean([_abs_score(src[t][c], *bounds[c]) for c in comps])) for t in raw}
     for ticker, m in raw.items():
@@ -510,7 +516,7 @@ def _benchmark_groups(cfg: Dict[str, Any]) -> Dict[str, List[str]]:
 def generate_sizing_stress(start_date: str, end_date: str) -> Dict[str, Any]:
     """Grid-wide anti-fragile lens: cash governor, risk-parity suggested weights
     (benchmark-vol proxy), concentration + liquidity audit."""
-    bull, total, section_vols, concentration, liq = 0, 0, {}, [], []
+    bull, rated, section_vols, concentration, liq = 0, 0, {}, [], []
     for sec_key, layers in PORTFOLIO_GRID.items():
         sec = sec_key.split(" (")[0]
         sec_target = SECTION_TARGETS.get(sec, 0.0)
@@ -527,7 +533,7 @@ def generate_sizing_stress(start_date: str, end_date: str) -> Dict[str, Any]:
                 req = sorted(set(members + [bm]))
                 mem_df, _, _, mem_dq = get_stock_data_isolated(req, start_date, end_date)
                 for rec in generate_automated_scoring(mem_df, members, bm, data_quality=mem_dq):
-                    total += 1
+                    rated += rec["Regime"] != "N/A"
                     bull += rec["Regime"] == "Bull"
                     eff = sec_target * lay_w / max(n_members, 1)
                     if eff > 0.025:
@@ -539,7 +545,8 @@ def generate_sizing_stress(start_date: str, end_date: str) -> Dict[str, Any]:
                                     "Note": f"High data-fill ({rec['Data Fill %']:.0%}) — treat metrics with caution."})
         if vols:
             section_vols[sec] = float(np.mean(vols))
-    breadth = bull / total if total else 0.5
+    # No rated names (date range under ~200 sessions) -> neutral 50%, not 0%.
+    breadth = bull / rated if rated else 0.5
     stress = 0.0
     spy_df, _, _, _ = get_stock_data_isolated(["SPY"], start_date, end_date)
     if not spy_df.empty:
@@ -557,7 +564,7 @@ def generate_sizing_stress(start_date: str, end_date: str) -> Dict[str, Any]:
          "Vol Proxy (63D)": section_vols.get(s, np.nan)}
         for s in SECTION_TARGETS if s != "CASH" and s in section_vols])
     sizing["Delta vs Target"] = sizing["Risk-Parity Suggest"] - sizing["Target"]
-    return {"breadth": breadth, "vol_stress": stress, "cash_target": cash_target, "sizing_df": sizing,
+    return {"breadth": breadth, "rated": rated, "vol_stress": stress, "cash_target": cash_target, "sizing_df": sizing,
             "concentration_df": pd.DataFrame(concentration), "liquidity_df": pd.DataFrame(liq)}
 
 
@@ -970,10 +977,13 @@ with tab_sizing:
     ss = st.session_state.get("sizing_result")
     if ss:
         c1, c2, c3 = st.columns(3)
-        c1.metric("Grid Breadth (% Bull)", f"{ss['breadth']:.0%}")
+        c1.metric("Grid Breadth (% Bull)", f"{ss['breadth']:.0%}" if ss.get("rated") else "N/A")
         c2.metric("SPY Vol Stress", f"{ss['vol_stress']:+.2f}")
         c3.metric("Suggested Dry Powder", f"{ss['cash_target']:.1%}",
                   help="10% base + 30%*(50%-breadth) + 10%*vol-stress, clipped 5-35%. Rises in stress = systematic buying power.")
+        if not ss.get("rated"):
+            st.warning("No ticker has the ~200 sessions needed for a Bull/Bear rating, so the cash target "
+                       "assumes neutral 50% breadth. Choose an earlier start date.")
         st.subheader("Risk-Parity Suggested Weights vs Targets")
         st.dataframe(ss["sizing_df"].style.format({"Target": "{:.1%}", "Risk-Parity Suggest": "{:.1%}",
                                                    "Vol Proxy (63D)": "{:.1%}", "Delta vs Target": "{:+.1%}"}),
