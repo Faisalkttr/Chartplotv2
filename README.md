@@ -40,9 +40,9 @@ pip install -r requirements.txt
 ### Requirements
 
 - Python 3.9+
-- [streamlit](https://streamlit.io/) >= 1.35.0
+- [streamlit](https://streamlit.io/) >= 1.45.0
 - [yfinance](https://github.com/ranaroussi/yfinance) >= 0.2.40
-- [pandas](https://pandas.pydata.org/) >= 2.0.0
+- [pandas](https://pandas.pydata.org/) >= 2.1.0
 - [plotly](https://plotly.com/python/) >= 5.18.0
 - [scikit-learn](https://scikit-learn.org/) >= 1.3.0
 - [matplotlib](https://matplotlib.org/) >= 3.7.0

@@ -185,7 +185,7 @@ BENCHMARK_ONLY = {"GRID", "CIBR", "SMH", "PHO", "URA", "LIT", "MOO", "GDX", "IHI
 # Suffix -> currency map for FX cross-term detection (best-effort, not exhaustive).
 _SUFFIX_CCY = {
     ".T": "JPY", ".NS": "INR", ".BO": "INR", ".SR": "SAR", ".AX": "AUD", ".TO": "CAD",
-    ".HK": "HKD", ".IL": "ILS", ".AD": "AED", ".AE": "AED", ".PA": "EUR", ".MI": "EUR", ".AS": "EUR",
+    ".HK": "HKD", ".AD": "AED", ".AE": "AED", ".PA": "EUR", ".MI": "EUR", ".AS": "EUR",
     ".DE": "EUR", ".SW": "CHF", ".L": "GBP", ".KS": "KRW", ".SS": "CNY", ".SZ": "CNY"}
 
 # LSE-listed UCITS ETFs in the grid are USD-quoted despite the .L suffix.
